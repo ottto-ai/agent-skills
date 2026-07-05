@@ -1,0 +1,47 @@
+# Codex automation template for a landing-owner RELAY (alternate runner).
+#
+# The PRIMARY always-on runner is Claude Code headless via
+# run_landing_owner.sh + the com.example.landing-owner-ensure launchd job.
+# Use this Codex automation ONLY as a fallback/relay surface, and keep it
+# PAUSED while the launchd ensure loop is active — two revive loops would
+# still be lease-safe (claim is atomic) but create churn and sidebar noise.
+#
+# The lease contract is identical for every surface: claim before mutation,
+# heartbeat during, release at end. Codex thread ids are valid agent ids.
+
+version = 1
+id = "landing-lander-owner-relay"
+kind = "cron"
+name = "Landing Lander Owner Relay"
+status = "PAUSED"
+rrule = "FREQ=MINUTELY;INTERVAL=30"
+model = "gpt-5.5"
+reasoning_effort = "high"
+execution_environment = "worktree"
+cwds = ["$HOME/src/<your-repo>"]
+prompt = """
+[$landing-lander]($HOME/src/<your-repo>/.agents/skills/landing-lander/SKILL.md)
+
+Own one Landing Lander relay cycle for <your-org>/<your-repo> as a
+FALLBACK runner. Set PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" first.
+
+Lease guard (mandatory; replaces process/thread scans as the primary signal):
+1. GUARD=.agents/skills/landing-lander/scripts/landing_owner_guard.py
+2. python3 $GUARD --json status — if verdict is live/live_wait for another
+   agent, stand down immediately with a one-line note.
+3. Otherwise claim WITH YOUR THREAD ID:
+   python3 $GUARD --json claim --agent-id <codex-thread-id> --surface codex \
+     --runner codex-automation --session-name "Landing Lander Owner Relay" \
+     --transcript <your ~/.codex/sessions rollout jsonl> [--takeover if stale]
+   A refused claim means stand down; do not retry in a loop.
+4. Heartbeat on every phase change (guard heartbeat --agent-id ... --phase ...),
+   declare bounded waits with --expected-wait-until "+<seconds>", and release
+   with an end-reason summary before exiting.
+
+Then follow the landing-lander SKILL exactly: reconcile open batch-land
+integrations first, batch the widest safe ready set with --session-id equal to
+your lease agent id, repair dirty/docs conflicts before deferral, apply the
+Scope Classes table to exclusions, close sources after merge, track
+deploy/smoke to terminal state, and append a cycle packet to
+<main>/.local-state/landing-lander/owner-log.md.
+"""

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd watchdog for the landing-lander (spec §8, resilience layer 2).
+
+  CORRECTNESS (adversarial #10), all enforced by this template:
+    * Load in the gui/$UID domain, NOT system (a wrong domain SILENTLY no-ops):
+        launchctl bootstrap gui/$(id -u) com.example.landing-lander-watchdog.plist
+        launchctl bootout   gui/$(id -u)/com.example.landing-lander-watchdog   # to unload
+    * ThrottleInterval is set (>=30s) so a crash cannot hot-loop.
+    * KeepAlive is false: this is DETECT-AND-PING ONLY. It NEVER auto-restarts the
+      lander — the operator relaunches — so a config-induced crash-loop is impossible.
+    * StartInterval ~600s: poll `landing_lander.py status --json`; if the heartbeat
+      is stale (> ~2x cadence) or the SLO backlog age is exceeded, post to Slack
+      #your-alerts-channel (reuse batch_drainer_watchdog.post_slack + WEBHOOK_ENV).
+
+  The watchdog wrapper script (referenced below as ProgramArguments) is expected to:
+    1. run `landing_lander.py status --json`,
+    2. compare heartbeat age / breaker state / pat_readable,
+    3. post the appropriate alert text:
+         "lander stale" | "breaker tripped - standing down"
+         | "lander alive but deploy-blind (PAT 401)" | "LIVE SLA suspended until relaunch".
+
+  Replace <REPO_ROOT> and <USER> at install time.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.landing-lander-watchdog</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string><REPO_ROOT>/.agents/skills/landing-lander/scripts/lander_watchdog.sh</string>
+    </array>
+
+    <key>StartInterval</key>
+    <integer>600</integer>
+
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <key>KeepAlive</key>
+    <false/>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>LANDING_LANDER_REPO_ROOT</key>
+        <string><REPO_ROOT></string>
+        <key>LANDING_QUEUE_ALERT_SLACK_WEBHOOK_URL</key>
+        <string></string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/Users/<USER>/Library/Logs/landing-lander-watchdog.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/<USER>/Library/Logs/landing-lander-watchdog.err.log</string>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>
