@@ -23,9 +23,6 @@ import tempfile
 from pathlib import Path
 
 SKILL_SCRIPTS = Path(__file__).resolve().parents[1]
-REPO_ROOT = SKILL_SCRIPTS.parents[3]
-GITHUB_SCRIPTS = REPO_ROOT / ".github" / "scripts"
-sys.path.insert(0, str(GITHUB_SCRIPTS))
 sys.path.insert(0, str(SKILL_SCRIPTS))
 
 _spec = importlib.util.spec_from_file_location("batch_land", SKILL_SCRIPTS / "batch_land.py")
@@ -2738,41 +2735,47 @@ def test_run_validations_runs_docs_kb_in_smoke(monkeypatch):
     assert calls, "docs/KB must execute even in smoke mode"
 
 
-def test_lane_ownership_advisory_is_non_gating(monkeypatch):
-    # A BLOCKED lane_check result becomes an advisory note, never a failure.
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp)
-        (repo / "scripts").mkdir()
-        (repo / "scripts" / "lane_check.py").write_text("# stub\n", encoding="utf-8")
+def test_lane_ownership_advisory_uses_host_controller(monkeypatch):
+    with tempfile.TemporaryDirectory() as directory:
+        tmp_path = Path(directory)
+        control = tmp_path / "control"
+        candidate = tmp_path / "candidate"
+        candidate.mkdir()
+        write(control, "scripts/lane_check.py", "# Trusted host integration fixture.\n")
+        monkeypatch.setattr(bl.landing_policy, "__file__", str(control / ".github/scripts/landing_policy.py"))
+        base = "1" * 40
+        head = "2" * 40
 
-        def fake_run(args, *, cwd, capture=False, check=True, env=None):
-            class P:
-                returncode = 1
-                stdout = "BLOCKED  backend/app/pricing/x.py  -> lane 'pricing' owned by codex\n"
+        def classify(args, *, cwd, capture, check):
+            assert cwd == control
+            assert args == [sys.executable, "-I", str(control / "scripts/lane_check.py"),
+                            "--diff-commits", str(candidate.resolve()), base, head]
+            return subprocess.CompletedProcess(args, 1, "BLOCKED  costs/report -> lane 'costs' owned by codex")
 
-            return P()
-
-        monkeypatch.setattr(bl, "run", fake_run)
-        note = bl.lane_ownership_advisory(repo=repo, base_sha="abc")
-        assert "Codex/shared-owned lane" in note
-        assert "pricing" in note
+        monkeypatch.setattr(bl, "run", classify)
+        assert "1 combined-tree file(s)" in bl.lane_ownership_advisory(
+            repo=candidate, base_sha=base, head_sha=head
+        )
 
 
 def test_lane_ownership_advisory_empty_when_clean(monkeypatch):
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp)
-        (repo / "scripts").mkdir()
-        (repo / "scripts" / "lane_check.py").write_text("# stub\n", encoding="utf-8")
+    with tempfile.TemporaryDirectory() as directory:
+        control = Path(directory)
+        write(control, "scripts/lane_check.py", "# Trusted host integration fixture.")
+        monkeypatch.setattr(bl.landing_policy, "__file__", str(control / ".github/scripts/landing_policy.py"))
+        monkeypatch.setattr(bl, "run", lambda *args, **kwargs: subprocess.CompletedProcess([], 0, "OK"))
+        assert bl.lane_ownership_advisory(repo=control, base_sha="1" * 40, head_sha="2" * 40) == ""
 
-        def ok_run(args, *, cwd, capture=False, check=True, env=None):
-            class P:
-                returncode = 0
-                stdout = "lane_check: OK\n"
 
-            return P()
-
-        monkeypatch.setattr(bl, "run", ok_run)
-        assert bl.lane_ownership_advisory(repo=repo, base_sha="abc") == ""
+def test_standalone_layout_ignores_ambient_parent_checker(monkeypatch):
+    with tempfile.TemporaryDirectory() as directory:
+        tmp_path = Path(directory)
+        controller = tmp_path / "public/skills/batch-land/scripts/batch_land.py"
+        write(tmp_path, ".github/scripts/landing_policy.py", "# ambient policy")
+        write(tmp_path, "scripts/lane_check.py", "# ambient checker")
+        assert bl.vendored_policy_dir(controller) is None
+        monkeypatch.setattr(bl.landing_policy, "__file__", str(tmp_path / "installed/landing_policy.py"))
+        assert bl.lane_ownership_advisory(repo=tmp_path, base_sha="1" * 40, head_sha="2" * 40) == ""
 
 
 def test_parse_pr_list_accepts_hash_and_commas():
