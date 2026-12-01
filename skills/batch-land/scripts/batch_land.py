@@ -120,10 +120,20 @@ from typing import Any
 # The landing tooling lives in ``.github/scripts`` and imports its siblings by
 # bare module name (``import landing_policy``). Put that directory on the path so
 # we reuse the exact same policy + validator-selection code the queue uses.
-REPO_ROOT_GUESS = Path(__file__).resolve().parents[4]
-GITHUB_SCRIPTS = REPO_ROOT_GUESS / ".github" / "scripts"
-if GITHUB_SCRIPTS.is_dir():
-    sys.path.insert(0, str(GITHUB_SCRIPTS))
+def vendored_policy_dir(controller: Path) -> Path | None:
+    suffix = (".agents", "skills", "batch-land", "scripts", "batch_land.py")
+    if controller.parts[-len(suffix):] != suffix:
+        return None
+    root = controller.parents[4]
+    scripts = root / ".github" / "scripts"
+    if (root / ".git").exists() and (scripts / "landing_policy.py").is_file():
+        return scripts
+    return None
+
+
+_policy_dir = vendored_policy_dir(Path(__file__).resolve())
+if _policy_dir is not None:
+    sys.path.insert(0, str(_policy_dir))
 
 import landing_policy  # noqa: E402
 import landing_queue  # noqa: E402
@@ -1544,19 +1554,27 @@ def validation_commands_for(paths: list[str]) -> list[tuple[str, str]]:
     return [(command, lane) for command, lane in queue_lanes]
 
 
-def lane_ownership_advisory(*, repo: Path, base_sha: str) -> str:
+def lane_ownership_advisory(*, repo: Path, base_sha: str, head_sha: str) -> str:
     """Advisory note: which combined-tree files cross a non-Claude owned lane.
 
     Runs ``scripts/lane_check.py`` over the combined diff but treats the result
     as INFORMATIONAL. Returns a human-readable note for the manifest/summary, or
     an empty string when everything is Claude-owned/unknown. Never gates landing.
     """
-    script = repo / "scripts" / "lane_check.py"
+    # The controller supplies the classifier and registry; Git supplies only paths.
+    source = getattr(landing_policy, "__file__", None)
+    if not source:
+        return ""
+    policy = Path(source).resolve()
+    if policy.parts[-3:] != (".github", "scripts", "landing_policy.py"):
+        return ""
+    control = policy.parents[2]
+    script = control / "scripts" / "lane_check.py"
     if not script.is_file():
         return ""
     proc = run(
-        ["python3", str(script), "--base", base_sha],
-        cwd=repo,
+        [sys.executable, "-I", str(script), "--diff-commits", str(repo.resolve()), base_sha, head_sha],
+        cwd=control,
         capture=True,
         check=False,
     )
@@ -2766,8 +2784,8 @@ def execute(args: argparse.Namespace) -> BatchPlan:
     plan.integration_sha = integration_sha
     # Lane-ownership is advisory only (multi-agent batches legitimately transport
     # Codex/shared-owned PRs); compute it on the final settled combined tree.
-    if merged:
-        note = lane_ownership_advisory(repo=scratch, base_sha=base_sha)
+    if merged and integration_sha:
+        note = lane_ownership_advisory(repo=scratch, base_sha=base_sha, head_sha=integration_sha)
         if note:
             plan.advisories.append(note)
     write_manifest(plan, base_sha=base_sha)
